@@ -13,12 +13,13 @@ Public Class StreamRecorderControl
     Private Const RecordingModeSingleFile As String = "Infinite Record"
 
     Private NotInheritable Class StreamRecordingProfile
-        Public Sub New(displayName As String, containerExtension As String, outputOptions As String, Optional fileNameSuffix As String = Nothing, Optional useFfmbcFinalize As Boolean = False)
+        Public Sub New(displayName As String, containerExtension As String, outputOptions As String, Optional fileNameSuffix As String = Nothing, Optional useFfmbcFinalize As Boolean = False, Optional useSonyCompatibleAudioLayout As Boolean = False)
             Me.DisplayName = displayName
             Me.ContainerExtension = containerExtension
             Me.OutputOptions = outputOptions
             Me.FileNameSuffix = If(String.IsNullOrWhiteSpace(fileNameSuffix), displayName, fileNameSuffix)
             Me.UseFfmbcFinalize = useFfmbcFinalize
+            Me.UseSonyCompatibleAudioLayout = useSonyCompatibleAudioLayout OrElse useFfmbcFinalize
         End Sub
 
         Public ReadOnly Property DisplayName As String
@@ -26,6 +27,7 @@ Public Class StreamRecorderControl
         Public ReadOnly Property OutputOptions As String
         Public ReadOnly Property FileNameSuffix As String
         Public ReadOnly Property UseFfmbcFinalize As Boolean
+        Public ReadOnly Property UseSonyCompatibleAudioLayout As Boolean
 
         Public Overrides Function ToString() As String
             Return DisplayName
@@ -299,7 +301,7 @@ Public Class StreamRecorderControl
         profileComboBox.Margin = New Padding(0)
         profileComboBox.Items.AddRange(New Object() {
             New StreamRecordingProfile("XDCAM HD422", ".mxf", "-c:v mpeg2video -pix_fmt yuv422p -b:v 50000k -minrate 50000k -maxrate 50000k -bufsize 17825792 -rc_init_occupancy 17825792 -g 12 -bf 2 -flags +ildct+ilme -top 1 -qmin 1 -qmax 12 -dc 10 -intra_vlc 1 -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a pcm_s16le -ar 48000 -ac 2", "XDCAM_HD422"),
-            New StreamRecordingProfile("XDCAM Sony Compatible", ".mxf", "-c:v mpeg2video -pix_fmt yuv422p -b:v 50000k -minrate 50000k -maxrate 50000k -bufsize 17825792 -rc_init_occupancy 17825792 -g 12 -bf 2 -flags +ildct+ilme -top 1 -qmin 1 -qmax 12 -dc 10 -intra_vlc 1 -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a pcm_s24le -ar 48000", "XDCAM_Sony", useFfmbcFinalize:=True),
+            New StreamRecordingProfile("XDCAM Sony Compatible", ".mxf", "-c:v mpeg2video -pix_fmt yuv422p -b:v 50000k -minrate 50000k -maxrate 50000k -bufsize 17825792 -rc_init_occupancy 17825792 -g 12 -bf 2 -mpv_flags +strict_gop -sc_threshold 1000000000 -flags +ildct+ilme -top 1 -qmin 1 -qmax 12 -dc 10 -intra_vlc 1 -non_linear_quant 1 -tag:v xd5c -c:a pcm_s24le -ar 48000", "XDCAM_Sony", useFfmbcFinalize:=False, useSonyCompatibleAudioLayout:=True),
             New StreamRecordingProfile("MP4 High Quality", ".mp4", "-c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -profile:v high -movflags +faststart -c:a aac -b:a 192k -ar 48000 -ac 2", "MP4_High"),
             New StreamRecordingProfile("MP4 Low Bitrate", ".mp4", "-c:v libx264 -preset veryfast -crf 24 -pix_fmt yuv420p -profile:v high -movflags +faststart -c:a aac -b:a 128k -ar 48000 -ac 2", "MP4_Low"),
             New StreamRecordingProfile("TS H.264 High Quality", ".ts", "-c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -profile:v high -c:a aac -b:a 192k -ar 48000 -ac 2", "TS_H264_High"),
@@ -674,13 +676,23 @@ Public Class StreamRecorderControl
             AppendInputArgument(builder, inputUrl)
         Next
 
-        builder.Append("-map 0:v:0 ")
+        If selectedProfile.UseSonyCompatibleAudioLayout Then
+            Dim audioInputLabel = If(inputUrls.Count >= 2, "[1:a]", "[0:a]")
+            Dim filterGraph = $"[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=25[rec_v];{audioInputLabel}aresample=48000,pan=stereo|c0=c0|c1=c1[source_a];[source_a]asplit=2[rec_a1_src][rec_a2_src];[rec_a1_src]pan=mono|c0=c0[rec_a1];[rec_a2_src]pan=mono|c0=c1[rec_a2]"
+            builder.Append("-filter_complex ").Append(Quote(filterGraph)).Append(" ")
+            builder.Append("-map ").Append(Quote("[rec_v]")).Append(" ")
+            builder.Append("-map ").Append(Quote("[rec_a1]")).Append(" ")
+            builder.Append("-map ").Append(Quote("[rec_a2]")).Append(" ")
+        Else
+            builder.Append("-map 0:v:0 ")
 
-        For inputIndex = 0 To inputUrls.Count - 1
-            builder.Append("-map ").Append(inputIndex).Append(":a:0? ")
-        Next
+            For inputIndex = 0 To inputUrls.Count - 1
+                builder.Append("-map ").Append(inputIndex).Append(":a:0? ")
+            Next
 
-        builder.Append("-vf ").Append(Quote("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=25")).Append(" ")
+            builder.Append("-vf ").Append(Quote("scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=25")).Append(" ")
+        End If
+
         builder.Append(selectedProfile.OutputOptions.Trim()).Append(" ")
         builder.Append("-r 25 ")
         AppendStreamRecordingOutput(builder, outputPattern, selectedProfile)
@@ -717,15 +729,24 @@ Public Class StreamRecorderControl
     Private Sub AppendStreamRecordingOutput(builder As StringBuilder, outputPathOrPattern As String, selectedProfile As StreamRecordingProfile)
         If IsIntervalRecordingModeSelected() Then
             Dim intervalSeconds = Decimal.ToInt32(intervalUpDown.Value)
-            builder.Append("-force_key_frames ").Append(Quote($"expr:gte(t,n_forced*{intervalSeconds})")).Append(" ")
+            If Not selectedProfile.UseSonyCompatibleAudioLayout Then
+                builder.Append("-force_key_frames ").Append(Quote($"expr:gte(t,n_forced*{intervalSeconds})")).Append(" ")
+            End If
             builder.Append("-f segment ")
             builder.Append("-segment_time ").Append(intervalSeconds).Append(" ")
             builder.Append("-reset_timestamps 1 ")
             builder.Append("-segment_start_number 0 ")
             builder.Append("-segment_format ").Append(Quote(GetSegmentFormat(selectedProfile))).Append(" ")
+            If selectedProfile.UseSonyCompatibleAudioLayout Then
+                builder.Append("-segment_format_options ").Append(Quote("signal_standard=smpte274m")).Append(" ")
+            End If
             builder.Append("-strftime 1 ")
             builder.Append(Quote(outputPathOrPattern))
             Return
+        End If
+
+        If selectedProfile.UseSonyCompatibleAudioLayout Then
+            builder.Append("-signal_standard smpte274m -f mxf ")
         End If
 
         builder.Append(Quote(outputPathOrPattern))

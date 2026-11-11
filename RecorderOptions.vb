@@ -48,7 +48,14 @@ Friend Class RecorderOptions
 
         AppendInputArguments(builder)
 
-        If Not String.IsNullOrWhiteSpace(VideoFilter) Then
+        If UseSonyCompatibleAudioLayout Then
+            Dim videoChain = If(String.IsNullOrWhiteSpace(VideoFilter), String.Empty, $"[0:v]{VideoFilter.Trim()}[rec_v];")
+            Dim filterGraph = $"{videoChain}[0:a]aresample=48000,pan=stereo|c0=c0|c1=c1[source_a];[source_a]asplit=2[rec_a1_src][rec_a2_src];[rec_a1_src]pan=mono|c0=c0[rec_a1];[rec_a2_src]pan=mono|c0=c1[rec_a2]"
+            builder.Append("-filter_complex ").Append(Quote(filterGraph)).Append(" ")
+            builder.Append("-map ").Append(If(String.IsNullOrWhiteSpace(VideoFilter), "0:v:0", Quote("[rec_v]"))).Append(" ")
+            builder.Append("-map ").Append(Quote("[rec_a1]")).Append(" ")
+            builder.Append("-map ").Append(Quote("[rec_a2]")).Append(" ")
+        ElseIf Not String.IsNullOrWhiteSpace(VideoFilter) Then
             builder.Append("-vf ").Append(Quote(VideoFilter.Trim())).Append(" ")
         End If
 
@@ -166,7 +173,7 @@ Friend Class RecorderOptions
             Return String.Empty
         End If
 
-        Return "[source_a]channelsplit=channel_layout=stereo[rec_a1][rec_a2];anullsrc=r=48000:cl=mono[rec_a3];anullsrc=r=48000:cl=mono[rec_a4];anullsrc=r=48000:cl=mono[rec_a5];anullsrc=r=48000:cl=mono[rec_a6];anullsrc=r=48000:cl=mono[rec_a7];anullsrc=r=48000:cl=mono[rec_a8];"
+        Return "[source_a]asplit=2[rec_a1_src][rec_a2_src];[rec_a1_src]pan=mono|c0=c0[rec_a1];[rec_a2_src]pan=mono|c0=c1[rec_a2];"
     End Function
 
     Private Function GetRecordingAudioLabels() As IEnumerable(Of String)
@@ -176,13 +183,7 @@ Friend Class RecorderOptions
 
         Return New String() {
             "[rec_a1]",
-            "[rec_a2]",
-            "[rec_a3]",
-            "[rec_a4]",
-            "[rec_a5]",
-            "[rec_a6]",
-            "[rec_a7]",
-            "[rec_a8]"
+            "[rec_a2]"
         }
     End Function
 
@@ -253,6 +254,10 @@ Friend Class RecorderOptions
     End Function
 
     Private Sub AppendSegmentBoundaryKeyframes(builder As StringBuilder)
+        If UseSonyCompatibleAudioLayout OrElse (Not String.IsNullOrWhiteSpace(OutputOptions) AndAlso OutputOptions.Contains("strict_gop", StringComparison.OrdinalIgnoreCase)) Then
+            Return
+        End If
+
         Dim segmentSeconds = Math.Max(1, ClipDurationSeconds)
         builder.Append("-force_key_frames ").Append(Quote($"expr:gte(t,n_forced*{segmentSeconds})")).Append(" ")
     End Sub
@@ -265,9 +270,16 @@ Friend Class RecorderOptions
             builder.Append("-reset_timestamps 1 ")
             builder.Append("-segment_start_number 0 ")
             builder.Append("-segment_format ").Append(Quote(GetSegmentFormat())).Append(" ")
+            If UseSonyCompatibleAudioLayout Then
+                builder.Append("-segment_format_options ").Append(Quote("signal_standard=smpte274m")).Append(" ")
+            End If
             builder.Append("-strftime 1 ")
             builder.Append(Quote(outputPathOrPattern))
             Return
+        End If
+
+        If UseSonyCompatibleAudioLayout Then
+            builder.Append("-signal_standard smpte274m -f mxf ")
         End If
 
         builder.Append(Quote(outputPathOrPattern))
@@ -277,6 +289,9 @@ Friend Class RecorderOptions
         builder.Append("-hide_banner ")
         builder.Append("-f decklink ")
         AppendFormatCodeArgument(builder)
+        If UseSonyCompatibleAudioLayout Then
+            builder.Append("-raw_format uyvy422 ")
+        End If
         builder.Append("-audio_input ").Append(Quote(AudioInput)).Append(" ")
         builder.Append("-channels ").Append(Channels).Append(" ")
         builder.Append("-i ").Append(Quote(DeviceName)).Append(" ")

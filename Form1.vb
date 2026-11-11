@@ -32,12 +32,13 @@ Partial Public Class RecorderControl
     End Class
 
     Private NotInheritable Class RecordingProfileDefinition
-        Public Sub New(displayName As String, containerExtension As String, outputOptions As String, Optional videoFilter As String = Nothing, Optional useFfmbcFinalize As Boolean = False, Optional fileNameSuffix As String = Nothing)
+        Public Sub New(displayName As String, containerExtension As String, outputOptions As String, Optional videoFilter As String = Nothing, Optional useFfmbcFinalize As Boolean = False, Optional fileNameSuffix As String = Nothing, Optional useSonyCompatibleAudioLayout As Boolean = False)
             Me.DisplayName = displayName
             Me.ContainerExtension = containerExtension
             Me.OutputOptions = outputOptions
             Me.VideoFilter = videoFilter
             Me.UseFfmbcFinalize = useFfmbcFinalize
+            Me.UseSonyCompatibleAudioLayout = useSonyCompatibleAudioLayout OrElse useFfmbcFinalize
             Me.FileNameSuffix = If(String.IsNullOrWhiteSpace(fileNameSuffix), displayName, fileNameSuffix)
         End Sub
 
@@ -46,6 +47,7 @@ Partial Public Class RecorderControl
         Public ReadOnly Property OutputOptions As String
         Public ReadOnly Property VideoFilter As String
         Public ReadOnly Property UseFfmbcFinalize As Boolean
+        Public ReadOnly Property UseSonyCompatibleAudioLayout As Boolean
         Public ReadOnly Property FileNameSuffix As String
 
         Public ReadOnly Property SummaryText As String
@@ -98,9 +100,10 @@ Partial Public Class RecorderControl
     Private ReadOnly xdcamSonyCompatibleProfile As New RecordingProfileDefinition(
         "XDCAM Sony Compatible",
         ".mxf",
-        "-c:v mpeg2video -pix_fmt yuv422p -b:v 50000k -minrate 50000k -maxrate 50000k -bufsize 17825792 -rc_init_occupancy 17825792 -g 12 -bf 2 -flags +ildct+ilme -top 1 -qmin 1 -qmax 12 -dc 10 -intra_vlc 1 -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a pcm_s24le -ar 48000",
-        useFfmbcFinalize:=True,
-        fileNameSuffix:="XDCAM_Sony"
+        "-c:v mpeg2video -pix_fmt yuv422p -b:v 50000k -minrate 50000k -maxrate 50000k -bufsize 17825792 -rc_init_occupancy 17825792 -g 12 -bf 2 -mpv_flags +strict_gop -sc_threshold 1000000000 -flags +ildct+ilme -top 1 -qmin 1 -qmax 12 -dc 10 -intra_vlc 1 -non_linear_quant 1 -tag:v xd5c -c:a pcm_s24le -ar 48000",
+        useFfmbcFinalize:=False,
+        fileNameSuffix:="XDCAM_Sony",
+        useSonyCompatibleAudioLayout:=True
     )
     Private ReadOnly mp4HighResProfile As New RecordingProfileDefinition(
         "MP4 High Quality",
@@ -975,7 +978,7 @@ Partial Public Class RecorderControl
             .DeviceName = GetSelectedDeckLinkDeviceName(),
             .FormatCode = GetSelectedDeckLinkFormatCode(),
             .AudioInput = "embedded",
-            .Channels = 2,
+            .Channels = If(selectedProfile.UseSonyCompatibleAudioLayout, 8, 2),
             .OutputFolder = OutputFolderPath,
             .FilePrefix = GetRecordingPrefix(),
             .FileNameSuffix = selectedProfile.FileNameSuffix,
@@ -984,7 +987,7 @@ Partial Public Class RecorderControl
             .VideoFilter = BuildSelectedRecordingVideoFilter(selectedProfile),
             .PreviewVideoFilter = BuildSelectedPreviewVideoFilter(),
             .OutputOptions = selectedProfile.OutputOptions,
-            .UseSonyCompatibleAudioLayout = selectedProfile.UseFfmbcFinalize,
+            .UseSonyCompatibleAudioLayout = selectedProfile.UseSonyCompatibleAudioLayout,
             .UseIntervalSegments = IsIntervalRecordingModeSelected()
         }
     End Function
