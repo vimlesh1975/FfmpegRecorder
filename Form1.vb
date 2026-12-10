@@ -2632,6 +2632,15 @@ Partial Public Class RecorderControl
         End If
 
         Try
+            RecordingCatalogService.Instance.RegisterSession(New RecordingSessionMetadata With {
+                .OutputFolder = options.OutputFolder,
+                .SourceName = GetRecordingPrefix(),
+                .DeviceOrUrl = If(options.DeviceName, String.Empty),
+                .ProfileName = selectedProfile.DisplayName,
+                .RecordingMode = GetSelectedRecordingModeName(),
+                .InputMode = GetSelectedInputModeName()
+            })
+
             captureRunner = New FfmpegProcessRunner()
             captureRunner.Start(recordingOptions.FfmpegPath, arguments, recordingOptions.OutputFolder)
 
@@ -2978,6 +2987,7 @@ Partial Public Class RecorderControl
         StopRecordingPreviewRetry()
         TearDownRecordingPreview()
         TearDownCaptureRunner()
+        RecordingCatalogService.Instance.CompleteSession(OutputFolderPath)
     End Sub
 
     Private Sub previewRunner_FrameReady(frame As Bitmap) Handles previewRunner.FrameReady
@@ -3129,6 +3139,7 @@ Partial Public Class RecorderControl
         AppendLog($"Recording exited with code {exitCode}.")
 
         TearDownCaptureRunner()
+        RecordingCatalogService.Instance.CompleteSession(OutputFolderPath)
 
         Dim tempOutputFolder = currentRecordingTempOutputFolder
         Dim finalOutputFolder = currentRecordingFinalOutputFolder
@@ -3184,6 +3195,7 @@ Partial Public Class RecorderControl
 
         If captureRunner IsNot Nothing Then
             TearDownCaptureRunner()
+        RecordingCatalogService.Instance.CompleteSession(OutputFolderPath)
         End If
 
         If previewPictureBox.Image IsNot Nothing Then

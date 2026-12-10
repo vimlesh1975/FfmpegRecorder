@@ -611,6 +611,15 @@ Public Class StreamRecorderControl
                 Dim arguments = BuildRecordingArguments(inputUrls, outputPathOrPattern)
                 AppendLog(If(IsIntervalRecordingModeSelected(), $"Clip pattern: {outputPathOrPattern}", $"Output file: {outputPathOrPattern}"))
 
+                RecordingCatalogService.Instance.RegisterSession(New RecordingSessionMetadata With {
+                    .OutputFolder = OutputFolderPath,
+                    .SourceName = "STREAM",
+                    .DeviceOrUrl = sourceValue,
+                    .ProfileName = selectedProfile.DisplayName,
+                    .RecordingMode = GetSelectedRecordingModeName(),
+                    .InputMode = "Stream"
+                })
+
                 streamRunner = New FfmpegProcessRunner()
                 streamRunner.Start(ffmpegPath, arguments, OutputFolderPath)
             End If
@@ -2153,6 +2162,7 @@ Public Class StreamRecorderControl
         Dim shouldFinalizeWithFfmbc = currentRecordingUsesFfmbcFallbackValue AndAlso (exitCode = 0 OrElse HasAnyFfmbcTempFiles(tempOutputFolder))
         StopFfmbcFinalizeTimer()
         TearDownRunner()
+        RecordingCatalogService.Instance.CompleteSession(OutputFolderPath)
         AppendLog($"Stream recording exited with code {exitCode}.")
 
         If currentRecordingUsesDirectFfmbcValue AndAlso continueDirectFfmbcRecordingValue AndAlso exitCode = 0 Then

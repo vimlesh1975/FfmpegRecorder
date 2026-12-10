@@ -34,6 +34,9 @@ Partial Public Class RecorderHostForm
     Private ReadOnly palAspectComboBox As New ComboBox()
     Private ReadOnly recordingModeLabel As New Label()
     Private ReadOnly recordingModeComboBox As New ComboBox()
+    Private ReadOnly webBrowserLinkLabel As New LinkLabel()
+    Private ReadOnly rescanCatalogButton As New Button()
+    Private ReadOnly webServer As New RecordingWebServer(RecordingCatalogService.Instance, 24000)
     Private isAdjustingCommonHeaderHeight As Boolean
     Private hasSystemCpuSample As Boolean
     Private lastSystemCpuSample As SystemCpuSample
@@ -94,6 +97,7 @@ Partial Public Class RecorderHostForm
         audioListenComboBox.SelectedItem = GetSavedAudioListenSelection()
         InitializeSharedDeckLinkControls()
         InitializeRecordingDirectoryControls()
+        InitializeWebCatalogControls()
 
         OrganizeCommonPanel()
         Text = GetExecutableWindowTitle()
@@ -136,6 +140,7 @@ Partial Public Class RecorderHostForm
         leftSectionPanel.Controls.Add(BuildCommonSection("Folder", recordingDirectoryPanel))
         leftSectionPanel.Controls.Add(BuildCommonSection("Audio", audioListenPanel))
         leftSectionPanel.Controls.Add(BuildCommonSection("View", darkModeCheckBox))
+        leftSectionPanel.Controls.Add(BuildCommonSection("Web", webBrowserLinkLabel, rescanCatalogButton))
 
         Dim cpuSectionPanel = BuildCommonSection(
             "CPU",
@@ -197,6 +202,21 @@ Partial Public Class RecorderHostForm
         recordingDirectoryPanel.Controls.Add(recordingDirectoryLabel)
         recordingDirectoryPanel.Controls.Add(recordingDirectoryTextBox)
         recordingDirectoryPanel.Controls.Add(browseRecordingDirectoryButton)
+    End Sub
+
+    Private Sub InitializeWebCatalogControls()
+        webBrowserLinkLabel.AutoSize = True
+        webBrowserLinkLabel.Font = New Font("Segoe UI", 9.0F, FontStyle.Regular, GraphicsUnit.Point, CByte(0))
+        webBrowserLinkLabel.Margin = New Padding(0, 4, 8, 0)
+        webBrowserLinkLabel.Text = webServer.GetLanUrl()
+        AddHandler webBrowserLinkLabel.LinkClicked, AddressOf OnWebBrowserLinkClicked
+
+        rescanCatalogButton.Font = New Font("Segoe UI", 9.0F, FontStyle.Regular, GraphicsUnit.Point, CByte(0))
+        rescanCatalogButton.Margin = New Padding(0)
+        rescanCatalogButton.Size = New Size(72, 24)
+        rescanCatalogButton.Text = "Rescan"
+        rescanCatalogButton.UseVisualStyleBackColor = True
+        AddHandler rescanCatalogButton.Click, AddressOf OnRescanCatalogClicked
     End Sub
 
     Private Sub InitializeSharedDeckLinkControls()
@@ -395,7 +415,13 @@ Partial Public Class RecorderHostForm
 
     Private Sub ApplyCommonControlTheme(parentControl As Control, background As Color, foreground As Color)
         For Each childControl As Control In parentControl.Controls
-            If TypeOf childControl Is Label OrElse
+            If TypeOf childControl Is LinkLabel Then
+                Dim link = DirectCast(childControl, LinkLabel)
+                link.BackColor = background
+                link.LinkColor = If(isDarkModeEnabled, Color.FromArgb(120, 178, 255), Color.FromArgb(0, 102, 204))
+                link.ActiveLinkColor = If(isDarkModeEnabled, Color.FromArgb(160, 205, 255), Color.FromArgb(0, 72, 160))
+                link.VisitedLinkColor = link.LinkColor
+            ElseIf TypeOf childControl Is Label OrElse
                TypeOf childControl Is FlowLayoutPanel OrElse
                TypeOf childControl Is TableLayoutPanel Then
                 childControl.BackColor = background
@@ -443,6 +469,33 @@ Partial Public Class RecorderHostForm
     Private Sub RecorderHostForm_Load(sender As Object, e As EventArgs)
         SyncSharedOperatorControlsFromRecorder(leftRecorderControl)
         UpdateCommonHeaderHeight()
+        StartCatalogAndWebServer()
+    End Sub
+
+    Private Sub StartCatalogAndWebServer()
+        Try
+            RecordingCatalogService.Instance.Start(RecordingDirectorySettings.GetRecordingDirectory())
+        Catch
+        End Try
+
+        Try
+            webServer.Start()
+            webBrowserLinkLabel.Text = webServer.GetLanUrl()
+        Catch ex As Exception
+            webBrowserLinkLabel.Text = $"Web error (:{webServer.Port})"
+            webBrowserLinkLabel.Enabled = False
+        End Try
+    End Sub
+
+    Private Sub OnWebBrowserLinkClicked(sender As Object, e As LinkLabelLinkClickedEventArgs)
+        Try
+            Process.Start(New ProcessStartInfo(webServer.LocalUrl) With {.UseShellExecute = True})
+        Catch
+        End Try
+    End Sub
+
+    Private Sub OnRescanCatalogClicked(sender As Object, e As EventArgs)
+        RecordingCatalogService.Instance.TriggerRescan()
     End Sub
 
     Private Sub RecorderHostForm_SizeChanged(sender As Object, e As EventArgs)
@@ -474,6 +527,16 @@ Partial Public Class RecorderHostForm
 
         Try
             deckLinkPlayerControl.Dispose()
+        Catch
+        End Try
+
+        Try
+            webServer.Dispose()
+        Catch
+        End Try
+
+        Try
+            RecordingCatalogService.Instance.Dispose()
         Catch
         End Try
 
@@ -675,6 +738,7 @@ Partial Public Class RecorderHostForm
                 Return
             End If
 
+            RecordingCatalogService.Instance.NotifyDirectoryCleared(outputFolderPath)
             MessageBox.Show(Me, $"Deleted {deletedCount} recording file(s).", "Delete All", MessageBoxButtons.OK, MessageBoxIcon.Information)
         Catch ex As Exception
             If Not IsDisposed Then
@@ -729,6 +793,7 @@ Partial Public Class RecorderHostForm
         Try
             Dim savedPath = RecordingDirectorySettings.SaveRecordingDirectory(recordingDirectoryTextBox.Text)
             RefreshRecordingDirectoryDisplay(savedPath)
+            RecordingCatalogService.Instance.UpdateRootDirectory(savedPath)
         Catch ex As Exception
             RefreshRecordingDirectoryDisplay()
             MessageBox.Show(Me, $"Unable to use that recording directory.{Environment.NewLine}{ex.Message}", "Recording Directory", MessageBoxButtons.OK, MessageBoxIcon.Warning)
@@ -1010,6 +1075,16 @@ Partial Public Class RecorderHostForm
         recordingDriveFreeSpaceTimer.Stop()
         systemCpuTimer.Dispose()
         recordingDriveFreeSpaceTimer.Dispose()
+        Try
+            webServer.Dispose()
+        Catch
+        End Try
+
+        Try
+            RecordingCatalogService.Instance.Dispose()
+        Catch
+        End Try
+
         Program.StopBundledHelperProcesses()
     End Sub
 End Class
