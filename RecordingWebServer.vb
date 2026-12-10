@@ -17,6 +17,7 @@ Public NotInheritable Class RecordingWebServer
 
     Private ReadOnly catalogService As RecordingCatalogService
     Private ReadOnly portValue As Integer
+    Private ReadOnly serverCts As New CancellationTokenSource()
     Private app As WebApplication
     Private runTask As Task
     Private disposed As Boolean
@@ -89,7 +90,7 @@ Public NotInheritable Class RecordingWebServer
                                       End Function)
 
         app = webApp
-        runTask = webApp.RunAsync()
+        runTask = webApp.StartAsync(serverCts.Token)
     End Sub
 
     Private Function HandleGetFiles(context As HttpContext) As IResult
@@ -657,19 +658,32 @@ loadFiles();
 
         disposed = True
 
+        Try
+            serverCts.Cancel()
+        Catch
+        End Try
+
         If app IsNot Nothing Then
-            Try
-                app.StopAsync().GetAwaiter().GetResult()
-            Catch
-            End Try
-
-            Try
-                app.DisposeAsync().AsTask().GetAwaiter().GetResult()
-            Catch
-            End Try
-
+            Dim webApp = app
             app = Nothing
+
+            Try
+                Task.Run(
+                    Async Function()
+                        Try
+                            Await webApp.StopAsync(CancellationToken.None)
+                        Catch
+                        End Try
+                        Try
+                            Await webApp.DisposeAsync()
+                        Catch
+                        End Try
+                    End Function).Wait(1500)
+            Catch
+            End Try
         End If
+
+        serverCts.Dispose()
     End Sub
 End Class
 
