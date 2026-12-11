@@ -197,18 +197,26 @@ Friend Class PreviewFrameReader
 
     Private Sub OnExited(sender As Object, e As EventArgs)
         Dim exitedProcess = DirectCast(sender, Process)
-        Dim exitCode = exitedProcess.ExitCode
+        Dim exitCode = 0
+
+        Try
+            exitCode = exitedProcess.ExitCode
+        Catch
+        End Try
 
         RemoveHandler exitedProcess.ErrorDataReceived, AddressOf OnDataReceived
         RemoveHandler exitedProcess.Exited, AddressOf OnExited
-
-        exitedProcess.Dispose()
 
         SyncLock syncRoot
             If Object.ReferenceEquals(currentProcess, exitedProcess) Then
                 currentProcess = Nothing
             End If
         End SyncLock
+
+        Try
+            exitedProcess.Dispose()
+        Catch
+        End Try
 
         RaiseEvent Exited(exitCode)
     End Sub
@@ -225,10 +233,16 @@ Friend Class PreviewFrameReader
             Return
         End If
 
-        If Not process.HasExited Then
-            process.Kill(True)
-        End If
+        Try
+            If Not process.HasExited Then
+                process.Kill(True)
+            End If
+        Catch
+        End Try
 
-        process.Dispose()
+        Try
+            process.Dispose()
+        Catch
+        End Try
     End Sub
 End Class
