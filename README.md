@@ -21,8 +21,10 @@ The application is built for a fixed `1920x1080` operator screen. It records Dec
 - Live preview with left/right audio meters.
 - `Record All`, `Stop All`, individual record/stop, and per-recorder enable controls.
 - Recording mode selector for `Infinite Record` or timed `Interval Record`.
-- Persistent settings for sources, profiles, intervals, input modes, PAL aspect, audio listen, player output, and recording folder.
+- Persistent settings for sources, profiles, intervals, input modes, PAL aspect, audio listen, player output, dark mode, and recording folder.
 - One folder per recorder under the selected recording root.
+- Automatic SQLite media catalog (`recordings.db`) with MediaInfo metadata extraction and disk rescanning.
+- Embedded web server on port `24000` for LAN browsing, live channel status, thumbnails, MediaInfo inspection, downloads, and in-browser video playback.
 - DeckLink Player tab with folder tree, file grid, preview, audio meters, scrubber, transport controls, speed controls, reverse cache playback, reverse audio, and SDI output selection.
 - Timestamped executable generated after each build.
 
@@ -167,7 +169,7 @@ PAL aspect options:
 | Profile | Extension | Notes |
 | --- | --- | --- |
 | `XDCAM HD422` | `.mxf` | MPEG-2 4:2:2 MXF. |
-| `XDCAM Sony Compatible` | `.mxf` | Uses FFmbc finalization for Sony-friendly MXF. |
+| `XDCAM Sony Compatible` | `.mxf` | Direct FFmpeg Sony XDCAM HD422 (`xd5c`, strict GOP, `smpte274m`, 2x mono 24-bit 48 kHz PCM). |
 | `MP4 High Quality` | `.mp4` | H.264 high-quality file. |
 | `MP4 Low Bitrate` | `.mp4` | Smaller H.264 file. |
 | `TS H.264 High Quality` | `.ts` | H.264 MPEG transport stream for robust recording/playout. |
@@ -222,15 +224,25 @@ Use `Mode` to choose how recordings are written:
 
 ## Sony-Compatible MXF
 
-`XDCAM Sony Compatible` uses a temporary FFmbc workflow.
+`XDCAM Sony Compatible` records directly to Sony-compliant MXF OP1a using FFmpeg (no FFmbc post-conversion step is required):
 
-Temporary files are written under:
+- Video: MPEG-2 4:2:2 50 Mbps CBR, 1080i50 top-field first, strict 12-frame GOP (`-mpv_flags +strict_gop -sc_threshold 1000000000 -non_linear_quant 1 -tag:v xd5c`).
+- Container: MXF with `-signal_standard smpte274m` (applied via `-segment_format_options` in `Interval Record` mode).
+- Audio: 2 discrete mono `pcm_s24le` 48 kHz streams split from stereo input.
 
-```text
-<RecordingDirectory>\<RecorderName>\.ffmbc-temp\
-```
+## SQLite Catalog & Embedded Web Server
 
-Completed files are finalized in the background and moved into the recorder folder. Do not delete `.ffmbc-temp` while finalization is running.
+The application automatically indexes recorded media files into a local SQLite database and serves a browser-based media catalog on port `24000` (`http://0.0.0.0:24000`, open LAN access).
+
+- **Database:** `%AppData%\FfmpegRecorder\recordings.db` (WAL mode).
+- **Thumbnail Cache:** `%AppData%\FfmpegRecorder\thumbnails\`.
+- **Automatic Indexing:** Watches the recording root via `FileSystemWatcher` and extracts duration, resolution, frame rate, and codec details via MediaInfo once files finish writing.
+- **Web UI Features:**
+  - Live status bar for `CAM1`–`CAM4` and `STREAM` showing `Idle` / `No Input` / `Preview` or pulsing `REC` elapsed timers.
+  - Lazy-loaded clip thumbnails, search, source/profile/date filters, sorting, and pagination.
+  - In-browser playback: native HTTP Range streaming for `.mp4`, and on-the-fly FFmpeg H.264 fragmented-MP4 transcoding with jump-to-time seeking for `.mxf`, `.mov`, `.ts`, `.mkv`, and `.avi`.
+  - MediaInfo inspection modal, direct file download, and **Rescan Disk** button.
+- **Host Controls:** The **Web** section in the main window displays the clickable LAN URL and a **Rescan** button.
 
 ## Recording Folders
 
@@ -410,7 +422,7 @@ If they appear in the output folder from an older build, rebuild. The project ta
 
 ### Stop Recording Takes Time
 
-FFmpeg needs a moment to flush, close containers, and finalize files. Sony-compatible MXF can take longer because FFmbc finalization runs after capture.
+FFmpeg needs a moment to flush, close containers, and finalize headers when stopping.
 
 ### App Closed But Processes Remain
 
@@ -436,7 +448,12 @@ The app attempts to kill bundled FFmpeg/FFplay/FFprobe helper processes on start
 | `PreviewFrameReader.vb` | Pipe-based preview frame reader. |
 | `NetworkPreviewReader.vb` | TCP preview reader during recording. |
 | `RecordingDirectorySettings.vb` | Recording root persistence. |
-| `FfmbcConversionQueue.vb` | Sony-compatible MXF finalization queue. |
+| `RecordingCatalogDatabase.vb` | SQLite catalog schema, queries, and file reconciliation. |
+| `RecordingCatalogService.vb` | Background `FileSystemWatcher` and MediaInfo indexer. |
+| `RecordingWebServer.vb` | Embedded Kestrel web server, API endpoints, thumbnails, transcoding, and browser UI. |
+| `MediaInfoProvider.vb` | MediaInfo wrapper and property parser. |
+| `MediaInfoForm.vb` | Desktop MediaInfo inspection dialog. |
+| `FfmbcConversionQueue.vb` | Legacy FFmbc conversion queue helper. |
 | `DeckLinkSdk\DeckLinkAPI.Interop.dll` | Blackmagic DeckLink SDK interop assembly. |
 
 ## Repository
