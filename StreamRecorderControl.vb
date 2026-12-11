@@ -87,6 +87,8 @@ Public Class StreamRecorderControl
     Private isStartingPreviewValue As Boolean
     Private isStoppingPreviewValue As Boolean
     Private isUserRecordingActive As Boolean
+    Private liveProfileNameValue As String = "XDCAM Sony Compatible"
+    Private liveRecordingModeValue As String = RecordingModeIntervalFiles
     Private currentRecordingUsesDirectFfmbcValue As Boolean
     Private currentRecordingUsesFfmbcFallbackValue As Boolean
     Private continueDirectFfmbcRecordingValue As Boolean
@@ -135,6 +137,23 @@ Public Class StreamRecorderControl
             ApplyThemeColors()
         End Set
     End Property
+
+    Public Function GetLiveStatusSnapshot() As LiveRecorderChannelStatus
+        Dim isRec = streamRunner IsNot Nothing
+        Dim startedAt = recordingStartedAtUtc
+        Dim elapsed = If(isRec AndAlso startedAt.HasValue, Math.Max(0.0, (DateTime.UtcNow - startedAt.Value).TotalSeconds), 0.0)
+        Dim statusText = If(isRec, "Recording", If(previewRunner IsNot Nothing, "Preview", "Idle"))
+
+        Return New LiveRecorderChannelStatus With {
+            .Channel = "STREAM",
+            .IsRecording = isRec,
+            .StatusText = statusText,
+            .ProfileName = If(liveProfileNameValue, String.Empty),
+            .RecordingMode = If(liveRecordingModeValue, String.Empty),
+            .StartedAtUtc = startedAt,
+            .ElapsedSeconds = elapsed
+        }
+    End Function
 
     Public ReadOnly Property IsRecording As Boolean
         Get
@@ -811,10 +830,13 @@ Public Class StreamRecorderControl
     End Function
 
     Private Sub OnSettingsChanged(sender As Object, e As EventArgs)
+        liveProfileNameValue = GetSelectedProfile().DisplayName
+        liveRecordingModeValue = GetSelectedRecordingModeName()
         SaveStreamSettings()
     End Sub
 
     Private Sub OnRecordingModeChanged(sender As Object, e As EventArgs)
+        liveRecordingModeValue = GetSelectedRecordingModeName()
         UpdateRecordingModeUiState()
         SaveStreamSettings()
     End Sub
@@ -893,6 +915,8 @@ Public Class StreamRecorderControl
             Next
 
             UpdateRecordingModeUiState()
+            liveProfileNameValue = GetSelectedProfile().DisplayName
+            liveRecordingModeValue = GetSelectedRecordingModeName()
         Finally
             suppressSettingsSave = False
         End Try

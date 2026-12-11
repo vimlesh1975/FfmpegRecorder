@@ -6,6 +6,16 @@ Imports System.Text.RegularExpressions
 Imports System.Threading
 Imports System.Threading.Tasks
 
+Public NotInheritable Class LiveRecorderChannelStatus
+    Public Property Channel As String = String.Empty
+    Public Property IsRecording As Boolean
+    Public Property StatusText As String = String.Empty
+    Public Property ProfileName As String = String.Empty
+    Public Property RecordingMode As String = String.Empty
+    Public Property StartedAtUtc As DateTime?
+    Public Property ElapsedSeconds As Double
+End Class
+
 Public NotInheritable Class RecordingSessionMetadata
     Public Property OutputFolder As String = String.Empty
     Public Property SourceName As String = String.Empty

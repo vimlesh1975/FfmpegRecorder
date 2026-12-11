@@ -18,13 +18,21 @@ Public NotInheritable Class RecordingWebServer
     Private ReadOnly catalogService As RecordingCatalogService
     Private ReadOnly portValue As Integer
     Private ReadOnly serverCts As New CancellationTokenSource()
+    Private ReadOnly statusProvider As Func(Of IReadOnlyList(Of LiveRecorderChannelStatus))
+    Private ReadOnly thumbnailSemaphore As New SemaphoreSlim(2, 2)
+    Private ReadOnly thumbnailCacheDir As String
     Private app As WebApplication
     Private runTask As Task
     Private disposed As Boolean
 
-    Public Sub New(catalogService As RecordingCatalogService, Optional port As Integer = 24000)
+    Public Sub New(catalogService As RecordingCatalogService, Optional port As Integer = 24000, Optional statusProvider As Func(Of IReadOnlyList(Of LiveRecorderChannelStatus)) = Nothing)
         Me.catalogService = catalogService
         Me.portValue = port
+        Me.statusProvider = statusProvider
+        Me.thumbnailCacheDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "FfmpegRecorder",
+            "thumbnails")
     End Sub
 
     Public ReadOnly Property Port As Integer
@@ -68,9 +76,18 @@ Public NotInheritable Class RecordingWebServer
                                Return Results.Content(BuildWebUiHtml(), "text/html; charset=utf-8")
                            End Function)
 
+        webApp.MapGet("/api/status", Function() As IResult
+                                         Dim channels = If(statusProvider IsNot Nothing, statusProvider.Invoke(), Array.Empty(Of LiveRecorderChannelStatus)())
+                                         Return Results.Json(New With {.channels = channels, .serverTimeUtc = DateTime.UtcNow})
+                                     End Function)
+
         webApp.MapGet("/api/files", Function(context As HttpContext) As IResult
                                         Return HandleGetFiles(context)
                                     End Function)
+
+        webApp.MapGet("/api/files/{id:long}/thumbnail", Function(context As HttpContext, id As Long) As Task(Of IResult)
+                                                            Return HandleGetThumbnailAsync(context, id)
+                                                        End Function)
 
         webApp.MapGet("/api/files/{id:long}/mediainfo", Function(context As HttpContext, id As Long) As IResult
                                                              Return HandleGetMediaInfo(context, id)
@@ -160,6 +177,95 @@ Public NotInheritable Class RecordingWebServer
         End If
 
         Return Results.File(record.FilePath, GetMimeType(record.FilePath), record.FileName, enableRangeProcessing:=True)
+    End Function
+
+    Private Async Function HandleGetThumbnailAsync(context As HttpContext, id As Long) As Task(Of IResult)
+        Dim record = catalogService.Database.GetById(id)
+        If record Is Nothing OrElse Not File.Exists(record.FilePath) Then
+            Return Results.NotFound()
+        End If
+
+        Directory.CreateDirectory(thumbnailCacheDir)
+        Dim cachePath = Path.Combine(thumbnailCacheDir, $"{id}.jpg")
+
+        Try
+            If File.Exists(cachePath) Then
+                Dim cacheInfo As New FileInfo(cachePath)
+                Dim sourceInfo As New FileInfo(record.FilePath)
+                If cacheInfo.Length > 0 AndAlso cacheInfo.LastWriteTimeUtc >= sourceInfo.LastWriteTimeUtc Then
+                    context.Response.Headers.CacheControl = "public, max-age=3600"
+                    Return Results.File(cachePath, "image/jpeg")
+                End If
+            End If
+        Catch
+        End Try
+
+        Dim ffmpegPath = Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe")
+        If Not File.Exists(ffmpegPath) Then
+            Return Results.NotFound()
+        End If
+
+        Dim acquired = False
+        Try
+            acquired = Await thumbnailSemaphore.WaitAsync(TimeSpan.FromSeconds(15), context.RequestAborted)
+            If Not acquired Then
+                Return Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
+            End If
+
+            ' Re-check cache after acquiring semaphore in case another request just generated it
+            If File.Exists(cachePath) AndAlso New FileInfo(cachePath).Length > 0 AndAlso
+                File.GetLastWriteTimeUtc(cachePath) >= File.GetLastWriteTimeUtc(record.FilePath) Then
+                context.Response.Headers.CacheControl = "public, max-age=3600"
+                Return Results.File(cachePath, "image/jpeg")
+            End If
+
+            Dim seekSeconds = If(record.DurationSeconds > 4.0, Math.Min(3.0, record.DurationSeconds * 0.25), 0.0)
+            Dim args As New StringBuilder()
+            args.Append("-hide_banner -loglevel error -y ")
+            If seekSeconds > 0.2 Then
+                args.Append("-ss ").Append(seekSeconds.ToString("0.###", CultureInfo.InvariantCulture)).Append(" ")
+            End If
+            args.Append("-i """).Append(record.FilePath.Replace("""", String.Empty)).Append(""" ")
+            args.Append("-frames:v 1 -vf ""scale=320:-2"" -q:v 5 """).Append(cachePath.Replace("""", String.Empty)).Append("""")
+
+            Dim startInfo As New ProcessStartInfo() With {
+                .FileName = ffmpegPath,
+                .Arguments = args.ToString(),
+                .WorkingDirectory = AppContext.BaseDirectory,
+                .UseShellExecute = False,
+                .RedirectStandardOutput = True,
+                .RedirectStandardError = True,
+                .CreateNoWindow = True
+            }
+
+            Using process As New Process() With {.StartInfo = startInfo}
+                If process.Start() Then
+                    Using reg = context.RequestAborted.Register(
+                        Sub()
+                            Try
+                                If Not process.HasExited Then process.Kill(entireProcessTree:=True)
+                            Catch
+                            End Try
+                        End Sub)
+                        Await process.WaitForExitAsync(context.RequestAborted)
+                    End Using
+                End If
+            End Using
+
+            If File.Exists(cachePath) AndAlso New FileInfo(cachePath).Length > 0 Then
+                context.Response.Headers.CacheControl = "public, max-age=3600"
+                Return Results.File(cachePath, "image/jpeg")
+            End If
+        Catch ex As OperationCanceledException
+            Return Results.StatusCode(499)
+        Catch
+        Finally
+            If acquired Then
+                thumbnailSemaphore.Release()
+            End If
+        End Try
+
+        Return Results.NotFound()
     End Function
 
     Private Async Function HandleStreamFileAsync(context As HttpContext, id As Long) As Task
@@ -301,7 +407,7 @@ Public NotInheritable Class RecordingWebServer
   }
   header h1 { margin: 0; font-size: 18px; font-weight: 600; }
   .header-meta { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
-  main { padding: 16px 20px; max-width: 1500px; margin: 0 auto; }
+  main { padding: 16px 20px; max-width: 100%; margin: 0 auto; }
   .filters {
     background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
     padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 14px;
@@ -320,10 +426,17 @@ Public NotInheritable Class RecordingWebServer
   .table-wrap {
     background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto;
   }
-  table { width: 100%; border-collapse: collapse; min-width: 900px; }
-  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
-  th { font-size: 12px; color: var(--muted); text-transform: uppercase; background: var(--panel-2); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; }
+  td:nth-child(2) { word-break: break-word; min-width: 160px; }
+  th { font-size: 11px; color: var(--muted); text-transform: uppercase; background: var(--panel-2); white-space: nowrap; }
+  th:last-child, td:last-child {
+    position: sticky; right: 0; background: var(--panel);
+    box-shadow: -6px 0 10px rgba(0,0,0,0.22); white-space: nowrap;
+  }
+  th:last-child { background: var(--panel-2); }
   tr:hover td { background: rgba(255,255,255,0.03); }
+  tr:hover td:last-child { background: #222832; }
   .badge {
     display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
     background: rgba(59,130,246,0.18); color: #93c5fd;
@@ -361,6 +474,34 @@ Public NotInheritable Class RecordingWebServer
   .mi-table { width: 100%; border-collapse: collapse; font-size: 12px; }
   .mi-table td, .mi-table th { padding: 5px 8px; border-bottom: 1px solid var(--border); white-space: normal; }
   .empty { text-align: center; padding: 40px 16px; color: var(--muted); }
+  .live-bar {
+    display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;
+  }
+  .chan-pill {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 12px; display: flex; align-items: center; gap: 8px; font-size: 12px;
+  }
+  .chan-pill.rec {
+    border-color: rgba(239,68,68,0.65); background: rgba(239,68,68,0.1);
+  }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0;
+  }
+  .dot.idle { background: var(--ok); }
+  .dot.rec { background: var(--danger); box-shadow: 0 0 0 0 rgba(239,68,68,0.7); animation: pulse 1.4s infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(239,68,68,0.7); }
+    70% { box-shadow: 0 0 0 6px rgba(239,68,68,0); }
+    100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); }
+  }
+  .thumb-cell { width: 106px; padding: 6px 10px; }
+  .thumb-box {
+    width: 96px; height: 54px; border-radius: 4px; overflow: hidden;
+    background: #0b0d10; border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .thumb-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb-fallback { font-size: 11px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -372,6 +513,7 @@ Public NotInheritable Class RecordingWebServer
   </div>
 </header>
 <main>
+  <div id=""liveBar"" class=""live-bar""></div>
   <div class=""filters"">
     <div class=""field"">
       <label>Search</label>
@@ -415,6 +557,7 @@ Public NotInheritable Class RecordingWebServer
     <table>
       <thead>
         <tr>
+          <th>Thumb</th>
           <th>File</th>
           <th>Source</th>
           <th>Profile</th>
@@ -427,7 +570,7 @@ Public NotInheritable Class RecordingWebServer
         </tr>
       </thead>
       <tbody id=""filesBody"">
-        <tr><td colspan=""9"" class=""empty"">Loading...</td></tr>
+        <tr><td colspan=""10"" class=""empty"">Loading...</td></tr>
       </tbody>
     </table>
   </div>
@@ -519,7 +662,7 @@ async function loadFiles() {
   const tbody = document.getElementById('filesBody');
   const items = data.items || [];
   if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan=""9"" class=""empty"">No recorded files found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan=""10"" class=""empty"">No recorded files found.</td></tr>';
   } else {
     tbody.innerHTML = items.map(item => {
       const dt = item.recordedAtUtc ? new Date(item.recordedAtUtc).toLocaleString() : '-';
@@ -528,7 +671,11 @@ async function loadFiles() {
       const audText = item.audioTrackCount > 0 ? `${item.audioTrackCount}ch ${item.audioCodec || ''}`.trim() : '-';
       const missingBadge = item.existsOnDisk ? '' : ' <span class=""badge missing"">Missing</span>';
       const playDisabled = item.existsOnDisk ? '' : 'disabled';
+      const thumbHtml = item.existsOnDisk
+        ? `<div class=""thumb-box"" onclick='openPlayer(${JSON.stringify(item)})'><img src=""/api/files/${item.id}/thumbnail"" loading=""lazy"" onerror=""this.parentElement.innerHTML='<span class=thumb-fallback>No preview</span>'"" /></div>`
+        : `<div class=""thumb-box""><span class=""thumb-fallback"">Missing</span></div>`;
       return `<tr>
+        <td class=""thumb-cell"">${thumbHtml}</td>
         <td><strong>${esc(item.fileName)}</strong>${missingBadge}</td>
         <td><span class=""badge"">${esc(item.sourceName || '-')}</span></td>
         <td>${esc(item.profileName || '-')}</td>
@@ -644,7 +791,42 @@ async function triggerRescan() {
   }
 }
 
+let liveChannels = [];
+let lastStatusFetchMs = 0;
+
+function renderLiveBar() {
+  const bar = document.getElementById('liveBar');
+  if (!liveChannels.length) { bar.innerHTML = ''; return; }
+  const extraSec = (Date.now() - lastStatusFetchMs) / 1000;
+  bar.innerHTML = liveChannels.map(ch => {
+    const isRec = !!ch.isRecording;
+    const dotClass = isRec ? 'rec' : (ch.statusText === 'Idle' ? 'idle' : '');
+    const elapsed = isRec ? fmtDuration((ch.elapsedSeconds || 0) + extraSec) : '';
+    const stateLabel = isRec ? `REC ${elapsed}` : esc(ch.statusText || 'Idle');
+    const sub = isRec && ch.profileName ? `<span style=""color:var(--muted)"">${esc(ch.profileName)}</span>` : '';
+    return `<div class=""chan-pill ${isRec ? 'rec' : ''}"">
+      <span class=""dot ${dotClass}""></span>
+      <strong>${esc(ch.channel)}</strong>
+      <span>${stateLabel}</span>
+      ${sub}
+    </div>`;
+  }).join('');
+}
+
+async function loadLiveStatus() {
+  try {
+    const res = await fetch('/api/status');
+    const data = await res.json();
+    liveChannels = data.channels || [];
+    lastStatusFetchMs = Date.now();
+    renderLiveBar();
+  } catch {}
+}
+
 document.getElementById('searchInput').addEventListener('keydown', e => { if (e.key === 'Enter') resetAndLoad(); });
+loadLiveStatus();
+setInterval(loadLiveStatus, 3000);
+setInterval(renderLiveBar, 1000);
 loadFiles();
 </script>
 </body>

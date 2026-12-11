@@ -268,6 +268,8 @@ Partial Public Class RecorderControl
     Private recordingStartedAtUtc As DateTime?
     Private deckLinkInputAvailableValue As Boolean = True
     Private deckLinkUnavailableReason As String = "No free DeckLink input available"
+    Private liveProfileNameValue As String = "XDCAM HD422"
+    Private liveRecordingModeValue As String = RecordingModeIntervalFiles
     Private savedInputModeValue As String = DeckLinkInputModeAuto
     Private savedPalAspectValue As String = PalAspect4By3
     Private isFinalizingRecordingValue As Boolean
@@ -324,6 +326,23 @@ Partial Public Class RecorderControl
             ApplyThemeColors()
         End Set
     End Property
+
+    Public Function GetLiveStatusSnapshot() As LiveRecorderChannelStatus
+        Dim isRec = captureRunner IsNot Nothing
+        Dim startedAt = recordingStartedAtUtc
+        Dim elapsed = If(isRec AndAlso startedAt.HasValue, Math.Max(0.0, (DateTime.UtcNow - startedAt.Value).TotalSeconds), 0.0)
+        Dim statusText = If(isRec, "Recording", If(deckLinkInputAvailableValue, "Idle", "No Input"))
+
+        Return New LiveRecorderChannelStatus With {
+            .Channel = GetRecordingPrefix(),
+            .IsRecording = isRec,
+            .StatusText = statusText,
+            .ProfileName = If(liveProfileNameValue, String.Empty),
+            .RecordingMode = If(liveRecordingModeValue, String.Empty),
+            .StartedAtUtc = startedAt,
+            .ElapsedSeconds = elapsed
+        }
+    End Function
 
     <Browsable(False), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)>
     Public ReadOnly Property IsRecording As Boolean
@@ -959,6 +978,9 @@ Partial Public Class RecorderControl
     End Sub
 
     Private Sub UpdateStaticInfo()
+        liveProfileNameValue = GetSelectedRecordingProfile().DisplayName
+        liveRecordingModeValue = GetSelectedRecordingModeName()
+
         If Not deckLinkInputAvailableValue Then
             deviceValueLabel.Text = $"{GetRecordingPrefix()} | {deckLinkUnavailableReason}"
             Return

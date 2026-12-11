@@ -36,7 +36,7 @@ Partial Public Class RecorderHostForm
     Private ReadOnly recordingModeComboBox As New ComboBox()
     Private ReadOnly webBrowserLinkLabel As New LinkLabel()
     Private ReadOnly rescanCatalogButton As New Button()
-    Private ReadOnly webServer As New RecordingWebServer(RecordingCatalogService.Instance, 24000)
+    Private ReadOnly webServer As RecordingWebServer
     Private isAdjustingCommonHeaderHeight As Boolean
     Private hasSystemCpuSample As Boolean
     Private lastSystemCpuSample As SystemCpuSample
@@ -58,6 +58,7 @@ Partial Public Class RecorderHostForm
 
     Public Sub New()
         InitializeComponent()
+        webServer = New RecordingWebServer(RecordingCatalogService.Instance, 24000, AddressOf GetLiveChannelStatuses)
         isDarkModeEnabled = GetSavedDarkModeSelection()
         darkModeCheckBox.Checked = isDarkModeEnabled
 
@@ -464,6 +465,17 @@ Partial Public Class RecorderHostForm
         Yield rightRecorderControl
         Yield thirdRecorderControl
         Yield fourthRecorderControl
+    End Function
+
+    Private Function GetLiveChannelStatuses() As IReadOnlyList(Of LiveRecorderChannelStatus)
+        Dim list As New List(Of LiveRecorderChannelStatus)(5)
+
+        For Each recorderControl In GetRecorderControls()
+            list.Add(recorderControl.GetLiveStatusSnapshot())
+        Next
+
+        list.Add(streamRecorderControl.GetLiveStatusSnapshot())
+        Return list
     End Function
 
     Private Sub RecorderHostForm_Load(sender As Object, e As EventArgs)
